@@ -2,7 +2,7 @@ import math
 import numpy as np
 import networkx as nx
 import torch
-from codingTree_utils import PartitionTreeNode, partitionTreeFromMatrix
+from .codingTree_utils import PartitionTreeNode, partitionTreeFromMatrix
 
 
 def compute_entropy_element(coding_tree,node):
@@ -193,6 +193,33 @@ def upgrade_all_treenode_entropy(tree,tree_high,namp=None,partition=None):
                         matrix_entropy[i][reversed_namp_up[node]][reversed_namp[partition[i][nodes]]] = abs(tree.tree_node[node].entropy)
     return tree, matrix_entropy
 
+def get_node_community_onehot(partitions):
+    """
+    partitions: 原始编码树输出，每层 shape: [节点数, 社区数]，但节点数会变
+    返回: List[np.ndarray]，每层 shape: [num_nodes, 当前层社区数]，one-hot
+    """
+    num_layers = len(partitions)
+    num_nodes = partitions[0].shape[0]
+    # 路径追踪：每个原始节点在每层的社区编号
+    node_paths = []
+    for i in range(num_nodes):
+        path = []
+        idx = i
+        for layer in range(num_layers):
+            comm_id = torch.argmax(partitions[layer][idx].to_dense()).item()
+            path.append(comm_id)
+            idx = comm_id
+        node_paths.append(path)
+    # 生成 one-hot
+    node_comm_matrices = []
+    for layer in range(num_layers):
+        num_community = partitions[layer].shape[1]
+        one_hot = np.zeros((num_nodes, num_community))
+        for i in range(num_nodes):
+            one_hot[i, node_paths[i][layer]] = 1
+        node_comm_matrices.append(one_hot)
+    return node_comm_matrices
+
 
 def build_k_coding_tree(matrix, tree_high, pooling_type, tree=None):
     """build coding tree"""
@@ -227,12 +254,8 @@ def build_k_coding_tree(matrix, tree_high, pooling_type, tree=None):
             p_indices = torch.nonzero(partitions[i])
             p_values = partitions[i][p_indices[:, 0], p_indices[:, 1]]
             partitions[i] = torch.sparse.FloatTensor(p_indices.t(), p_values, partitions[i].size())
-        # 新增：保存node2community字典
-        node2community = {}
-        for l, part in enumerate(partitions):
-            dense = part.to_dense()
-            comm_ids = torch.argmax(dense, dim=1)
-            node2community[l] = {int(i): int(comm_ids[i]) for i in range(dense.shape[0])}
+        # 新增：生成适配正负样本池的 one-hot 分布
+        node2community = get_node_community_onehot(partitions)
         return tree, partitions,node2community
 
 

@@ -3,7 +3,8 @@ import torch.nn as nn
 from torch_geometric.nn import SAGEConv, GCNConv
 import torch.nn.functional as F
 
-from magi.loss import Loss
+from magi.loss import Loss, SoftInfoNCELoss
+from magi.loss import MultiContrastiveLoss
 
 
 class Encoder(torch.nn.Module):
@@ -15,33 +16,50 @@ class Encoder(torch.nn.Module):
         self.ns = ns
 
         self.convs = nn.ModuleList()
-        self.convs.extend([base_model(in_channels, hidden_channels[0])])
+        self.res_proj = nn.ModuleList()
+        self.convs.append(base_model(in_channels, hidden_channels[0]))
+        # 第一层残差投影
+        if in_channels != hidden_channels[0]:
+            self.res_proj.append(nn.Linear(in_channels, hidden_channels[0]))
+        else:
+            self.res_proj.append(nn.Identity())
 
         for i in range(1, self.k):
-            self.convs.extend(
-                [base_model(hidden_channels[i-1], hidden_channels[i])])
+            self.convs.append(base_model(hidden_channels[i-1], hidden_channels[i]))
+            # 后续层残差投影
+            if hidden_channels[i-1] != hidden_channels[i]:
+                self.res_proj.append(nn.Linear(hidden_channels[i-1], hidden_channels[i]))
+            else:
+                self.res_proj.append(nn.Identity())
 
         self.reset_parameters()
 
     def reset_parameters(self):
-        """初始化模型参数"""
-        for i in range(self.k):
-            self.convs[i].reset_parameters()
+        for conv in self.convs:
+            conv.reset_parameters()
+        for proj in self.res_proj:
+            if hasattr(proj, 'reset_parameters'):
+                proj.reset_parameters()
 
     def forward(self, x: torch.Tensor, edge_index=None, adjs=None, dropout=True):
         if not adjs:
             for i in range(self.k):
+                x_in = x
                 if dropout:
                     x = F.dropout(x, p=self.dropout, training=self.training)
                 x = self.convs[i](x, edge_index)
                 x = F.leaky_relu(x, self.ns)
+                # 标准残差连接
+                x = x + self.res_proj[i](x_in)
         else:
             for i, (edge_index, _, size) in enumerate(adjs):
+                x_in = x
                 if dropout:
                     x = F.dropout(x, p=self.dropout, training=self.training)
-                x_target = x[:size[1]]  # Target nodes are always placed first.
+                x_target = x[:size[1]]
                 x = self.convs[i]((x, x_target), edge_index)
                 x = F.leaky_relu(x, self.ns)
+                x = x + self.res_proj[i](x_in)
         return x
 
 
@@ -53,7 +71,9 @@ class Model(torch.nn.Module):
         self.in_channels = in_channels
         self.project_hidden = project_hidden
         self.activation = activation
-        self.Loss = Loss(temperature=self.tau)
+        # self.Loss = Loss(temperature=self.tau)
+        self.Loss = MultiContrastiveLoss()
+        # self.Loss = SoftInfoNCELoss()
 
         self.project = None
         if self.project_hidden is not None:
@@ -75,5 +95,8 @@ class Model(torch.nn.Module):
                 x = self.activations[i](x)
         return x
 
-    def loss(self, x: torch.Tensor, mask):
-        return self.Loss(x, mask)
+    def loss(self, x: torch.Tensor,  mask_strong_pos, mask_pos, mask_neg, mask_strong_neg):
+        loss1= self.Loss(x, mask_strong_pos, mask_pos, mask_neg, mask_strong_neg)
+        # loss2= self.Loss(x, mask_pos)
+        # loss = 3*loss1 +loss2
+        return loss1
