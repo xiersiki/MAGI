@@ -66,9 +66,9 @@ def train():
     训练主流程：数据加载、采样、模型构建、训练、评估。
     """
     randint = random.randint(1, 1000000)  # 随机生成一个种子
-    setup_seed(randint)  # 设置所有相关库的随机种子，保证实验可复现
+    setup_seed(560477)  # 设置所有相关库的随机种子，保证实验可复现
     if args.verbose:
-        print('random seed : ', randint, '\n', args)  # 打印当前随机种子和参数
+        print('random seed : ', 560477, '\n', args)  # 打印当前随机种子和参数
     device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')  # 自动选择GPU或CPU
     path = 'data/'  # 数据集路径
     # 根据参数选择数据集
@@ -103,9 +103,24 @@ def train():
         N               # 节点数
     )
     # -----------------------加载特征视图---------------------
-    diff_adj_path = f'dataset/{args.dataset}/knn/v2/v2_knn.npz'
+    knn_adj_path = f'dataset/{args.dataset}/mutual_top/v2/v2_mutual_top_p_feat.npz'
+    adj_knn = sp.load_npz(knn_adj_path).toarray()  # 加载为稠密邻接矩阵
+    # 转为 torch_sparse.SparseTensor
+    row, col = np.nonzero(adj_knn)  # numpy 版本的 nonzero
+    value = adj_knn[row, col]
+    row = torch.LongTensor(row)
+    col = torch.LongTensor(col)
+    value = torch.tensor(value, dtype=torch.float32)
+    adj_knn_sparse = SparseTensor(row=row, col=col, value=value, sparse_sizes=adj_knn.shape)
+    edge_index_knn = torch.stack([adj_knn_sparse.storage.row(), adj_knn_sparse.storage.col()], dim=0)
+    new_v2 = ev(
+        adj_knn_sparse,          # 原始邻接矩阵
+        x,              # 节点特征
+        edge_index_knn,     # 边索引
+        N               # 节点数
+    )
+    diff_adj_path = f'dataset/{args.dataset}/diff/v2/v2_diff.npz'
     adj_diff = sp.load_npz(diff_adj_path).toarray()  # 加载为稠密邻接矩阵
-    adj2 = torch.tensor(adj_diff, dtype=torch.float32)
     # 转为 torch_sparse.SparseTensor
     row, col = np.nonzero(adj_diff)  # numpy 版本的 nonzero
     value = adj_diff[row, col]
@@ -114,18 +129,9 @@ def train():
     value = torch.tensor(value, dtype=torch.float32)
     adj_diff_sparse = SparseTensor(row=row, col=col, value=value, sparse_sizes=adj_diff.shape)
     edge_index_diff = torch.stack([adj_diff_sparse.storage.row(), adj_diff_sparse.storage.col()], dim=0)
-    new_v2 =  ev(
-        adj_diff_sparse,          # 原始邻接矩阵
-        x,              # 节点特征
-        edge_index_diff,     # 边索引
-        N               # 节点数
-    )
-    # batch = torch.LongTensor(list(range(N)))  # 全部节点作为采样起点
-    # batch, adj_batch = get_sim(batch, adj, wt=args.wt, wl=args.wl)  # 随机游走采样子图
-    
-    from magi.contrastive_pair_builder import generate_pos_pairs  # entropy
-    mask_strong_pos1, mask_pos1, mask_neg1, mask_strong_neg1 = generate_pos_pairs(new_v1.detach(), tree_high=7, pooling_type='entropy',view='v1')  # 根据采样子图生成正负样本掩码
-    mask_strong_pos2, mask_pos2, mask_neg2, mask_strong_neg2 = generate_pos_pairs(new_v2.detach(), tree_high=7, pooling_type='entropy',view='v2')  # 根据采样子图生成正负样本掩码
+    from magi.contrastive_pair_builder import generate_pos_pairs  # entropy new_v1.detach()new_v1.detach()
+    mask_strong_pos1, mask_pos1, mask_neg1, mask_strong_neg1 = generate_pos_pairs(adj_diff_sparse, tree_high=7, pooling_type='entropy',view='v1')  # 根据采样子图生成正负样本掩码
+    mask_strong_pos2, mask_pos2, mask_neg2, mask_strong_neg2 = generate_pos_pairs(adj_knn_sparse, tree_high=7, pooling_type='entropy',view='v2')  # 根据采样子图生成正负样本掩码
     print('---------------结构视图-----------------')
     calc_pair_accuracy(mask_strong_pos1, y, "强正")
     calc_pair_accuracy(mask_pos1, y, "正")

@@ -190,14 +190,26 @@ class MultiContrastiveLoss(nn.Module):
         # 例如，可以设计成：
         # For negative pairs: loss_neg = max(0, sim(u, v) - margin)
         # For strong negative pairs: loss_strong_neg = max(0, sim(u, v) - margin_strong)
-        # 强负样本显式 margin loss 推开
+            # 强负样本显式 margin loss 推开
         if mask_strong_neg.nnz() > 0:
             row_sn = mask_strong_neg.storage.row()
             col_sn = mask_strong_neg.storage.col()
-            sim_strong_neg = dot_product_logits[row_sn, col_sn]
-            # margin = 0.2 or 0.1 是常见设置
-            strong_neg_loss = F.relu(sim_strong_neg - 0.1).mean()
+
+            sim_strong_neg = dot_product_logits[row_sn, col_sn]  # 余弦相似度 / temperature
+
+            # 设置 margin，越小越宽松
+            margin = 0.2
+
+            # 使用 smooth hinge（连续可导），比 ReLU 更稳定
+            # 目标是：sim < margin → loss = 0；sim > margin → 逐渐加罚
+            # 方式一：Smooth L1 风格
+            # strong_neg_loss = F.softplus(sim_strong_neg - margin).mean()
+
+            # 可选方式二：Squared Hinge Loss（也不错）
+            strong_neg_loss = torch.mean((F.relu(sim_strong_neg - margin)) ** 2)
+
             total_loss += self.w_strong_neg * strong_neg_loss
+
 
         # 但最常见和直接的对比学习损失就是 InfoNCE。
         # 如果你的“强正”和“正”样本对的定义足够好，

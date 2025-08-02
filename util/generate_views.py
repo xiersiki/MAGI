@@ -21,14 +21,14 @@ def diff(adj, alpha, out_dir, view_name,topk=12):
     dinv = fractional_matrix_power(d, -0.5)
     at = np.matmul(np.matmul(dinv, adj), dinv)
     adj = alpha * inv((np.eye(adj.shape[0]) - (1 - alpha) * at))
-    # for i in range(adj.shape[0]):
-    #     row = adj[i]
-    #     if np.count_nonzero(row) > topk:
-    #         idx = np.argpartition(row, -topk)[-topk:]
-    #         mask = np.zeros_like(row, dtype=bool)
-    #         mask[idx] = True
-    #         row[~mask] = 0
-    #     adj[i] = (row > 0).astype(np.int32)
+    for i in range(adj.shape[0]):
+        row = adj[i]
+        if np.count_nonzero(row) > topk:
+            idx = np.argpartition(row, -topk)[-topk:]
+            mask = np.zeros_like(row, dtype=bool)
+            mask[idx] = True
+            row[~mask] = 0
+        adj[i] = (row > 0).astype(np.int32)
     adj = sp.coo_matrix(adj)
     sp.save_npz(f"{out_dir}/{view_name}_diff.npz", adj)
 
@@ -42,7 +42,48 @@ def subgraph(adj, deletion_rate, out_dir, view_name):
     subgraph_matrix = sp.csr_matrix(subgraph_matrix)
     sp.save_npz(f"{out_dir}/{view_name}_sub.npz", subgraph_matrix)
 
+def mutual_top_p_feat_graph(feat, num_node, p=0.01, out_dir=None, view_name=None, threshold=None):
+    """
+    生成互为Top-p%邻居且相似度高于阈值的特征视图（矩阵加速版）。
+    :param feat: 节点特征 [num_node, feat_dim]
+    :param num_node: 节点数
+    :param p: Top-p%（如0.05表示前5%）
+    :param out_dir: 输出目录
+    :param view_name: 视图名
+    :param threshold: 相似度阈值，默认均值
+    """
+    sim = cos(feat)
+    np.fill_diagonal(sim, 0)
+    if threshold is None:
+        threshold = sim.mean()
+    topk = max(1, int(num_node * p))
+    threshold = np.quantile(sim, 0.99)  # 上四分位数作为阈值，或手动设为 0.6 ~ 0.8
+    # 获取每个节点的top-p%邻居索引（降序）
+    top_idx = np.argpartition(-sim, range(topk), axis=1)[:, :topk]  # [num_node, topk]
 
+    # 构建互为top-p邻居的掩码
+    mutual_mask = np.zeros((num_node, num_node), dtype=bool)
+    row_idx = np.repeat(np.arange(num_node), topk)
+    col_idx = top_idx.flatten()
+    mutual_mask[row_idx, col_idx] = True
+    # 互为邻居：A且B
+    mutual_mask = mutual_mask & mutual_mask.T
+
+    # 阈值掩码
+    sim_mask = sim > threshold
+
+    # 最终掩码
+    final_mask = mutual_mask & sim_mask
+
+    adj = np.zeros((num_node, num_node), dtype=np.int32)
+    adj[final_mask] = 1
+
+    adj = sp.coo_matrix(adj)
+    num_edges = final_mask.sum()
+    edge_density = num_edges / (num_node * num_node)
+    print(f"[INFO] 保留边数: {num_edges}, 密度: {edge_density:.6f}, 阈值: {threshold:.4f}")
+
+    sp.save_npz(f"{out_dir}/{view_name}_mutual_top_p_feat.npz", adj)
 
 if __name__ == '__main__':
     import argparse
@@ -52,9 +93,9 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser(description='Generate different graph views for a dataset')
     parser.add_argument('--dataset', type=str, default='Cora', choices=['Cora', 'Citeseer', 'Photo', 'Computers'], help='Dataset name')
-    parser.add_argument('--view_type', type=str, default='diff', choices=['knn', 'adj', 'diff', 'subgraph'], help='View type to generate')
+    parser.add_argument('--view_type', type=str, default='mutual_top', choices=['knn', 'adj', 'diff', 'subgraph','mutual_top'], help='View type to generate')
     parser.add_argument('--view_name', type=str, default='v2', help='View name (e.g., v1, v2)')
-    parser.add_argument('--k', type=int, default=6, help='k for knn')
+    parser.add_argument('--k', type=int, default=7, help='k for knn')
     parser.add_argument('--alpha', type=float, default=0.5, help='alpha for diff')
     parser.add_argument('--deletion_rate', type=float, default=0.95, help='deletion rate for subgraph')
     args = parser.parse_args()
@@ -112,5 +153,9 @@ if __name__ == '__main__':
     elif view_type == "subgraph":
         deletion_rate = args.deletion_rate
         subgraph(adj, deletion_rate, out_dir, view_name)
+    elif view_type == "mutual_top":
+        if feat is None:
+            raise ValueError("Feature matrix is required for mutual_top_p_feat_graph view.")
+        mutual_top_p_feat_graph(feat, num_node, p=0.05, out_dir=out_dir, view_name=view_name)
     else:
         raise RuntimeError(f"Unknown view_type {view_type}")
